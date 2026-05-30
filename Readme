@@ -20,7 +20,7 @@ into a **PostgreSQL** database for time-series querying and analysis.
 │                           │   Mosquitto Broker              │
 │                           │         │                       │
 │                           │         ▼                       │
-│                           │   MQTT Subscriber  ──► PostgreSQ│
+│                           │   MQTT Subscriber  ──► PostgreSQL│
 │                           │   (mqtt_subscriber.py)          │
 │                           │                                 │
 │                           └──► Modbus TCP Server            │
