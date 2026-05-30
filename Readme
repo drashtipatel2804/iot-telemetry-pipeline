@@ -1,0 +1,314 @@
+# IoT Telemetry Pipeline
+### Industrial Energy Monitoring — Real-time data collection, transmission & storage
+
+A production-style IoT pipeline that simulates industrial energy-meter devices,
+transmits telemetry over **MQTT** and **Modbus TCP**, and persists all readings
+into a **PostgreSQL** database for time-series querying and analysis.
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    DATA SOURCES (simulated)                 │
+│                                                             │
+│   energy_telemetry.csv  ──┬──► MQTT Publisher               │
+│   (voltage, current,      │    (mqtt_publisher.py)          │
+│    power, temperature)    │         │  topic: iot/energy/…  │
+│                           │         ▼                       │
+│                           │   Mosquitto Broker              │
+│                           │         │                       │
+│                           │         ▼                       │
+│                           │   MQTT Subscriber  ──► PostgreSQ│
+│                           │   (mqtt_subscriber.py)          │
+│                           │                                 │
+│                           └──► Modbus TCP Server            │
+│                                (modbus_server.py)           │
+│                                     │  registers 0–11       │
+│                                     ▼                       │
+│                                Modbus Client ──► PostgreSQL │
+│                                (modbus_client.py)           │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Dataset
+
+The pipeline uses a **synthetically generated dataset** that faithfully reproduces
+the statistical characteristics of the
+[UCI Individual Household Electric Power Consumption dataset](https://archive.ics.uci.edu/ml/datasets/individual+household+electric+power+consumption).
+
+**Columns:**
+
+| Column | Unit | Description |
+|---|---|---|
+| `timestamp` | ISO 8601 | Measurement timestamp (2-second intervals) |
+| `device_id` | — | Device identifier (DEV-001, DEV-002, DEV-003) |
+| `voltage` | V | RMS line voltage — ~230 V AC with drift |
+| `current` | A | Load current — 0.5–16 A with random spikes |
+| `power` | W | Active power (V × I × PF) |
+| `power_factor` | — | Ratio of real to apparent power (0.80–1.00) |
+| `frequency` | Hz | Grid frequency — 50 Hz ±0.2 Hz |
+| `temperature` | °C | Device surface temperature (load-correlated) |
+
+Generate it with:
+```bash
+python src/dataset_generator.py
+# Output: data/energy_telemetry.csv  (3,000 rows across 3 devices)
+```
+
+---
+
+## Protocol Choices
+
+### MQTT (Message Queuing Telemetry Transport)
+
+| Property | Detail |
+|---|---|
+| **Standard** | OASIS MQTT v3.1.1 |
+| **Transport** | TCP/IP |
+| **Broker** | Eclipse Mosquitto |
+| **QoS level** | 1 (at-least-once delivery) |
+| **Payload** | JSON |
+| **Topic** | `iot/energy/telemetry` |
+
+**Why MQTT?**
+MQTT is the de-facto standard for IoT messaging. Its publish/subscribe model
+decouples producers from consumers, the fixed header is only 2 bytes, and QoS 1
+guarantees no readings are silently dropped — even on flaky connections.
+It is the right choice for high-frequency sensor streams over TCP.
+
+---
+
+### Modbus TCP
+
+| Property | Detail |
+|---|---|
+| **Standard** | IEC 61158 / Modbus Application Protocol v1.1b |
+| **Transport** | TCP/IP |
+| **Unit ID** | 0x01 |
+| **Function code** | 3 (Read Holding Registers) |
+| **Register count** | 12 (6 × 32-bit floats, each split across 2 × 16-bit regs) |
+
+**Register map:**
+
+| Registers | Field | Encoding |
+|---|---|---|
+| 0–1 | voltage | IEEE 754 float32 BE |
+| 2–3 | current | IEEE 754 float32 BE |
+| 4–5 | power | IEEE 754 float32 BE |
+| 6–7 | power_factor | IEEE 754 float32 BE |
+| 8–9 | frequency | IEEE 754 float32 BE |
+| 10–11 | temperature | IEEE 754 float32 BE |
+
+**Why Modbus?**
+Modbus TCP is the universal language of industrial PLCs, RTUs, and energy
+analysers. It uses a deterministic request/response model (master polls slave),
+making it ideal for integration with SCADA systems and legacy industrial hardware.
+Including Modbus alongside MQTT demonstrates the pipeline's ability to bridge
+both modern IoT and legacy industrial worlds.
+
+---
+
+## Database Schema
+
+```sql
+CREATE TABLE telemetry_readings (
+    id           SERIAL PRIMARY KEY,
+    timestamp    TIMESTAMPTZ   NOT NULL,
+    device_id    VARCHAR(32)   NOT NULL,
+    voltage      NUMERIC(8,3),          -- volts
+    current      NUMERIC(8,3),          -- amperes
+    power        NUMERIC(10,2),         -- watts
+    power_factor NUMERIC(6,4),          -- 0.0 – 1.0
+    frequency    NUMERIC(7,3),          -- hertz
+    temperature  NUMERIC(6,2),          -- celsius
+    protocol     VARCHAR(16),           -- 'MQTT' | 'Modbus'
+    created_at   TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX idx_telemetry_device_time
+    ON telemetry_readings (device_id, timestamp DESC);
+
+CREATE INDEX idx_telemetry_high_temp
+    ON telemetry_readings (temperature) WHERE temperature > 60;
+```
+
+Schema is auto-created by `database.py`; the raw SQL is also in `scripts/schema.sql`.
+
+---
+
+## How to Run (Windows)
+
+### Prerequisites
+
+| Software | Version | Download |
+|---|---|---|
+| Python | 3.11+ | https://python.org/downloads |
+| PostgreSQL | 15+ | https://postgresql.org/download/windows |
+| Mosquitto (MQTT broker) | 2.x | https://mosquitto.org/download |
+| Git | latest | https://git-scm.com/download/win |
+
+---
+
+### Step 1 — Clone & set up virtual environment
+
+```cmd
+git clone https://github.com/YOUR_USERNAME/iot-telemetry-pipeline.git
+cd iot-telemetry-pipeline
+
+python -m venv venv
+venv\Scripts\activate
+
+pip install -r requirements.txt
+```
+
+---
+
+### Step 2 — Configure environment
+
+```cmd
+copy .env.example .env
+notepad .env
+```
+
+Edit `.env` with your PostgreSQL password and preferred settings:
+```
+DB_PASSWORD=yourpassword
+```
+
+---
+
+### Step 3 — Create the PostgreSQL database
+
+Open **pgAdmin** or **psql** and run:
+```sql
+CREATE DATABASE iot_telemetry;
+```
+
+Then let Python create the table automatically:
+```cmd
+python src\database.py
+```
+
+---
+
+### Step 4 — Start Mosquitto MQTT broker
+
+In a Command Prompt **as Administrator**:
+```cmd
+net start mosquitto
+```
+
+Or run manually:
+```cmd
+"C:\Program Files\mosquitto\mosquitto.exe" -v
+```
+
+---
+
+### Step 5 — Generate the dataset
+
+```cmd
+python src\dataset_generator.py
+```
+
+---
+
+### Step 6 — Run MQTT pipeline
+
+Open **two** separate terminals (both with venv activated):
+
+**Terminal A — Subscriber (start first):**
+```cmd
+venv\Scripts\activate
+cd src
+python mqtt_subscriber.py
+```
+
+**Terminal B — Publisher:**
+```cmd
+venv\Scripts\activate
+cd src
+python mqtt_publisher.py
+```
+
+---
+
+### Step 7 — Run Modbus pipeline
+
+Open **two more** terminals:
+
+**Terminal C — Modbus Server:**
+```cmd
+venv\Scripts\activate
+cd src
+python modbus_server.py
+```
+
+**Terminal D — Modbus Client:**
+```cmd
+venv\Scripts\activate
+cd src
+python modbus_client.py
+```
+
+---
+
+### Step 8 — Query the data
+
+```cmd
+venv\Scripts\activate
+cd src
+python query_telemetry.py
+```
+
+Or connect with psql / pgAdmin:
+```sql
+SELECT device_id, protocol, COUNT(*), ROUND(AVG(power)::numeric,2) AS avg_w
+FROM telemetry_readings
+GROUP BY device_id, protocol
+ORDER BY device_id;
+```
+
+---
+
+## Project Structure
+
+```
+iot-telemetry-pipeline/
+├── src/
+│   ├── dataset_generator.py   # Generates energy_telemetry.csv
+│   ├── database.py            # SQLAlchemy models + init_db()
+│   ├── mqtt_publisher.py      # MQTT device simulator
+│   ├── mqtt_subscriber.py     # MQTT → PostgreSQL consumer
+│   ├── modbus_server.py       # Modbus TCP slave (PLC simulator)
+│   ├── modbus_client.py       # Modbus TCP master → PostgreSQL
+│   └── query_telemetry.py     # Sample analytics queries
+├── scripts/
+│   ├── schema.sql             # Raw SQL schema reference
+│   └── start_windows.bat      # One-click Windows helper
+├── data/                      # Generated CSV (git-ignored)
+├── .env.example               # Environment variable template
+├── requirements.txt
+├── .gitignore
+└── README.md
+```
+
+---
+
+## Sample Output
+
+```
+[MQTT subscriber] ✓ Stored id=42 | DEV-001 | 1823.4 W | 38.2 °C
+[MQTT subscriber] ✓ Stored id=43 | DEV-002 | 954.1 W  | 29.7 °C
+[Modbus client]   ✓ Stored id=44 | DEV-MODBUS-001 | 1102.8 W | 33.1 °C
+```
+
+---
+
+## License
+
+MIT

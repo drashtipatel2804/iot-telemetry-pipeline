@@ -1,0 +1,50 @@
+-- ============================================================
+-- IoT Telemetry Pipeline — PostgreSQL Schema
+-- ============================================================
+-- Run manually or let database.py's init_db() create this
+-- automatically via SQLAlchemy.
+-- ============================================================
+
+CREATE DATABASE iot_telemetry;
+\c iot_telemetry;
+
+CREATE TABLE IF NOT EXISTS telemetry_readings (
+    id           SERIAL PRIMARY KEY,
+    timestamp    TIMESTAMPTZ   NOT NULL,
+    device_id    VARCHAR(32)   NOT NULL,
+    voltage      NUMERIC(8,3),         -- volts (V)
+    current      NUMERIC(8,3),         -- amperes (A)
+    power        NUMERIC(10,2),        -- watts (W)
+    power_factor NUMERIC(6,4),         -- dimensionless 0–1
+    frequency    NUMERIC(7,3),         -- hertz (Hz)
+    temperature  NUMERIC(6,2),         -- celsius (°C)
+    protocol     VARCHAR(16),          -- 'MQTT' | 'Modbus'
+    created_at   TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Composite index for fast per-device time-range queries
+CREATE INDEX IF NOT EXISTS idx_telemetry_device_time
+    ON telemetry_readings (device_id, timestamp DESC);
+
+-- Partial index for overheating alert queries
+CREATE INDEX IF NOT EXISTS idx_telemetry_high_temp
+    ON telemetry_readings (temperature)
+    WHERE temperature > 60;
+
+-- ============================================================
+-- Example queries
+-- ============================================================
+
+-- Latest 10 readings
+SELECT * FROM telemetry_readings ORDER BY timestamp DESC LIMIT 10;
+
+-- Device power summary
+SELECT device_id,
+       COUNT(*)            AS total_readings,
+       ROUND(AVG(power)::numeric, 2)  AS avg_power_w,
+       ROUND(MAX(power)::numeric, 2)  AS max_power_w
+FROM telemetry_readings
+GROUP BY device_id;
+
+-- Readings by protocol
+SELECT protocol, COUNT(*) FROM telemetry_readings GROUP BY protocol;
