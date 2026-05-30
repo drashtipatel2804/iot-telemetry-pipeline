@@ -1,0 +1,7 @@
+paho-mqtt==1.6.1
+pymodbus==3.6.4
+psycopg2-binary==2.9.9
+pandas==2.2.1
+sqlalchemy==2.0.29
+python-dotenv==1.0.1
+numpy==1.26.4
